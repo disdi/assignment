@@ -107,20 +107,14 @@ endpackage
 
 ### Unified Top-Level Module
 
-```systemverilog
+```
 module unified_soc_system #(
-  parameter soc_config_pkg::soc_config_e Config = soc_config_pkg::CONFIG_DEMO_BASIC,
-  parameter string SRAMInitFile = ""
+  parameter soc_config_pkg::soc_config_e Config = soc_config_pkg::CONFIG_DEMO_BASIC
 ) (
   // Clock and reset - always present
   input  logic clk_sys_i,
   input  logic rst_sys_ni,
-  
-  input  logic clk_hr_i,     // if (cfg.Enableflash)
-  input  logic clk_hr90p_i,
-  input  logic clk_hr3x_i,
-  input  logic rst_hr_ni,
-  
+ 
   // GPIO - configurable width
   input  logic [cfg.NumGPIO*8-1:0] gp_i,
   output logic [cfg.NumGPIO*16-1:0] gp_o,
@@ -135,17 +129,13 @@ module unified_soc_system #(
 
   // Import configuration
   localparam soc_config_pkg::soc_config_t cfg = soc_config_pkg::get_config(Config);
-  
-  // Conditional signal generation
-  localparam int unsigned NumHosts = cfg.EnableDebug ? 2 : 1;
-  localparam int unsigned NumDevices = calculate_num_devices(cfg);
-  
-  //////////////////////////////////////////////
-  // CPU Core instantiation with conditional features
-  //////////////////////////////////////////////
-  
+
+```
+
+#### CPU Core
+  ```
   generate
-    if (cfg.EnableUMode) begin : gen_cheri_core
+    if (cfg.EnableUMode) begin : gen_u_mode
       
       // U Mode specific signals
       logic [8:0] MMU;
@@ -170,75 +160,70 @@ module unified_soc_system #(
       
     end
   endgenerate
-  
-  //////////////////////////////////////////////
-  // Bus Infrastructure Selection
-  //////////////////////////////////////////////
-  
+
+  ```
+
+#### Bus Infrastructure
+  ```
+
   generate
-    if (cfg.UseTileLink) begin : gen_axi4_bus
-      
+    if (cfg.UseAXIBus) begin : gen_axi4_bus
       // AXI4 signals
+      gen_axi4_bus #(
+        .NrDevices(NumDevices),
+        .NrHosts(NumHosts),
+        .DataWidth(32),
+        .AddressWidth(32),
+      ) u_bus (
+        .clk_i(clk_sys_i),
+        .host_addr_i(host_addr),
+        .host_wdata_i(host_wdata),
+        .host_rdata_o(host_rdata),
+        .device_wdata_o(device_wdata),
+        .device_rdata_i(device_rdata),
+        .device_err_i(device_err),
+        .cfg_device_addr_base
+      );
       
     end else begin : gen_axi4_lite_bus
       
-      // Simple bus implementation
+      // AXI Lite bus implementation
       gen_axi4_lite_bus #(
         .NrDevices(NumDevices),
         .NrHosts(NumHosts),
         .DataWidth(32),
         .AddressWidth(32),
-        .EnablePipelining(cfg.EnablePipelining)
       ) u_bus (
         .clk_i(clk_sys_i),
-        .rst_ni(rst_sys_ni),
-        .host_req_i(host_req),
-        .host_gnt_o(host_gnt),
         .host_addr_i(host_addr),
-        .host_we_i(host_we),
-        .host_be_i(host_be),
         .host_wdata_i(host_wdata),
-        .host_rvalid_o(host_rvalid),
         .host_rdata_o(host_rdata),
-        .host_err_o(host_err),
-        .device_req_o(device_req),
-        .device_addr_o(device_addr),
-        .device_we_o(device_we),
-        .device_be_o(device_be),
         .device_wdata_o(device_wdata),
-        .device_rvalid_i(device_rvalid),
         .device_rdata_i(device_rdata),
         .device_err_i(device_err),
-        .cfg_device_addr_base,
-        .cfg_device_addr_mask
+        .cfg_device_addr_base
       );
       
     end
   endgenerate
-  
-  //////////////////////////////////////////////
-  // Memory Subsystem
-  //////////////////////////////////////////////
-  
+
+  ```
+
+####  Memory Subsystem
+
+  ```
+
   // SRAM - always present
   configurable_sram #(
     .SizeKB(cfg.SRAMSizeKB),
-    .UseTileLink(cfg.UseTileLink),
-    .DualPort(cfg.EnableDualXbar),
+    .UseAXIBUS(cfg.UseAXIBus),
     .DataWidth(BusDataWidth)
   ) u_sram (
     .clk_i(clk_sys_i),
     .rst_ni(rst_sys_ni),
-    // Port A - Data
-    .a_req_i(sram_a_req),
-    .a_we_i(sram_a_we),
     .a_addr_i(sram_a_addr),
     .a_wdata_i(sram_a_wdata),
-    .a_rdata_o(sram_a_rdata),
-    // Port B - Instructions (if dual port)
-    .b_req_i(cfg.EnableDualXbar ? sram_b_req : '0),
-    .b_addr_i(cfg.EnableDualXbar ? sram_b_addr : '0),
-    .b_rdata_o(sram_b_rdata)
+    .a_rdata_o(sram_a_rdata)
   );
   
   // flash - conditional
@@ -248,23 +233,22 @@ module unified_soc_system #(
       flash #(
         .flashClkFreq(cfg.HRClkFreqHz),
         .flashSize(cfg.flashSizeMB * 1024 * 1024),
-        .EnableCapTags(cfg.EnableCHERI)
       ) u_flash (
         .clk_i(clk_sys_i),
-        .rst_ni(rst_sys_ni),
-        .clk_hr_i(clk_hr_i),
-        .clk_hr90p_i(clk_hr90p_i),
-        .clk_hr3x_i(clk_hr3x_i),
-        .rst_hr_ni(rst_hr_ni),
+        .rst_i(rst_i),
         // Interface connections
       );
       
     end
   endgenerate
   
-  //////////////////////////////////////////////
-  // Interrupt Controller
-  //////////////////////////////////////////////
+  
+```
+
+####     Interrupt Controller
+
+
+```
   
   generate
     if (cfg.EnablePLIC) begin : gen_plic
@@ -293,10 +277,11 @@ module unified_soc_system #(
     end
   endgenerate
   
-  //////////////////////////////////////////////
-  // Peripheral Instantiation
-  //////////////////////////////////////////////
-  
+```
+####     Peripheral Instantiation
+```
+
+
   // UART instances
   generate
     for (genvar i = 0; i < cfg.NumUART; i++) begin : gen_uart
@@ -332,37 +317,6 @@ module unified_soc_system #(
   endgenerate
   
   
-  //////////////////////////////////////////////
-  // Helper Functions
-  //////////////////////////////////////////////
-  
-  function automatic int unsigned calculate_num_devices(soc_config_pkg::soc_config_t cfg);
-    int unsigned count = 1; // SRAM always present
-    if (cfg.Enableflash) count++;
-    if (cfg.EnableRevTags) count++;
-    if (cfg.EnableDebug) count++;
-    count += cfg.NumUART;
-    count += cfg.NumGPIO;
-    if (cfg.EnableTimer) count++;
-    if (cfg.EnablePLIC) count++;
-    // Add other peripherals...
-    return count;
-  endfunction
-  
-  function automatic logic [31:0] build_interrupt_vector(soc_config_pkg::soc_config_t cfg);
-    logic [31:0] vec = '0;
-    int unsigned idx = 0;
-    
-    // Assign interrupts based on enabled peripherals
-    for (int i = 0; i < cfg.NumUART; i++) begin
-      vec[idx++] = uart_irq[i];
-    end
-    // Continue for other peripherals...
-    
-    return vec;
-  endfunction
-
-endmodule
 ```
 
 ## Memory Map Configuration
@@ -408,11 +362,11 @@ endpackage
 ```
 
 
-##  Configuration Management
+
 
 ### Build System Integration
 
-**Makefile approach**:
+**Makefile**:
 ```makefile
 # Build targets for different configurations
 demo-basic:
@@ -426,7 +380,7 @@ demo-enhanced:
 	  unified_soc
 ```
 
-### FuseSoC Core File
+#### FuseSoC Core File
 
 ```yaml
 CAPI=2:
@@ -466,7 +420,7 @@ targets:
 ```
 
 
-## Example Usage
+## Usage
 
 ### Creating a Custom Configuration
 ```systemverilog
@@ -474,8 +428,6 @@ targets:
 CONFIG_CUSTOM_BOARD: begin
   config = get_config(CONFIG_DEMO_BASIC); // Start from base
   config.NumUART = 2;                     // Customize
-  config.EnableI2C = 1;
-  config.NumI2C = 1;
   config.SysClkFreqHz = 100_000_000;
 end
 ```
@@ -483,8 +435,7 @@ end
 ### Instantiation
 ```systemverilog
 unified_soc_system #(
-  .Config(soc_config_pkg::CONFIG_CUSTOM_BOARD),
-  .SRAMInitFile("firmware.hex")
+  .Config(soc_config_pkg::CONFIG_CUSTOM_BOARD)
 ) u_soc (
   .clk_sys_i(clk_100mhz),
   .rst_sys_ni(rst_n),
