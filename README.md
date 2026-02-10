@@ -74,13 +74,9 @@ rv_plic u_plic (
 ```
 
 **Interrupt Sources (via PLIC)**:
-- UART × 3 (9 interrupts each)
-- I2C × 2 (15 interrupts each)
-- SPI × 5 (5 interrupts each)
-- USB Device (18 interrupts)
-- GPIO, Ethernet MAC, Hardware Revoker
-
-
+- UART × 2 (9 interrupts each)
+- DMA (1 interrupt)
+- GPIO (1 interrupt)
 
 ## Unified SoC Parameterization Design
 
@@ -470,12 +466,12 @@ Below details are provided for FPGA synthesis and timing closure methodologies f
 
 | Board | FPGA | Constraint Files |
 |-------|------|------------------|
-| Arty | XC7A50T | pins_arty.xdc, synth_timing.xdc, impl_timing.xdc |
-| Ultrascale | Larger FPGA | pins_ultra_xl.xdc, synth_timing_xl.xdc |
+| Arty | XC7A50T | pins_arty.xdc, synth_timing.xdc |
+| Ultrascale | VCU118 | pins_ultra_xl.xdc, synth_timing_xl.xdc |
 
 
 
-#### Basic Pin Constraints (Example from Arty A7)
+#### Basic Pin Constraints
 ```tcl
 # Clock constraint - 100MHz system clock
 set_property -dict { PACKAGE_PIN E3 IOSTANDARD LVCMOS33 } [get_ports { IO_CLK }]
@@ -496,7 +492,6 @@ set_property PULLUP true [get_ports { JTAG_TCK }]
 create_generated_clock -name clk_hr    [get_pins u_clkgen/pll/CLKOUT*]
 
 # Clock domain crossing constraints
-set_false_path -from [get_clocks clk_sys] -to [get_clocks clk_usb]
 set_false_path -from [get_clocks clk_usb] -to [get_clocks clk_sys]
 ```
 
@@ -506,11 +501,14 @@ set_false_path -from [get_clocks clk_usb] -to [get_clocks clk_sys]
 **Makefile**:
 ```makefile
 # Build targets for different configurations
+
+## EM-Altair target
 demo-basic:
 	fusesoc run --target=synth \
 	  --flag=CONFIG_SELECT=CONFIG_DEMO_BASIC \
 	  unified_soc --target=artya7
 
+## RT-Europa target
 demo-enhanced:
 	fusesoc run --target=synth \
 	  --flag=CONFIG_SELECT=CONFIG_DEMO_ENHANCED \
@@ -568,13 +566,13 @@ targets:
 Below details are provided for software bring-up on both the  EM-Altair and RT-Europa  RISC-V SoCs, covering boot sequences, register access patterns, and interrupt handling mechanisms.
 
 
-- [ ] Boot from 0x00100080
-- [ ] Initialize stack pointer
-- [ ] Clear BSS
-- [ ] Setup UART for console
-- [ ] Install timer interrupt
-- [ ] Enable global interrupts
-- [ ] Main application loop
+- Boot from 0x00100080
+- Initialize stack pointer
+- Clear BSS
+- Setup UART for console
+- Install timer interrupt
+- Enable global interrupts
+- Main application loop
 
 
 
