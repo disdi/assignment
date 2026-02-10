@@ -18,6 +18,9 @@
 
 #### Peripheral Mapping EM-Altair
 
+<img src="img/em_altair_diagram.png" alt="MkDocs icon" width="370">
+
+
 | Peripheral | Base Address | Size | Access Type |
 |------------|--------------|------|-------------|
 | SRAM | 0x00100000 | 32 KiB | Instruction + Data |
@@ -27,6 +30,10 @@
 | UART | 0x80002000 | 4 KiB | Data only |
 
 #### Peripheral Mapping RT-Europa
+
+
+<img src="img/rt_europa_diagram.png" alt="MkDocs icon" width="370">
+
 
 | Peripheral | Base Address | Size | Access Type |
 |------------|--------------|------|-------------|
