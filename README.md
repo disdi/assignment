@@ -6,10 +6,14 @@
 
 | Aspect | EM-Altair | RT-Europa |
 |--------|------------------|---------------|
-| **Bus Architecture** | AXI4-Lite | AXI4 |
-| **Interrupt Handling** | Direct-mapped  | PLIC (32 sources) + CLINT |
-| **Memory Architecture** | 32 Kb unified SRAM | 64 Kb SRAM + 256Kb Shared SRAM |
+| **CPU Core** | RV32IM (M-mode only) | RV32IMA (M-mode + U-mode) |
+| **Bus Architecture** | AHB-Lite or AXI4-Lite | AXI4 |
+| **Interrupt Handling** | Simple vectored (32 sources)  | AIA-style IRQ Controller + CLINT |
+| **Memory Architecture** | 32 KB unified SRAM | 64 KB TCM + 256KB Shared SRAM |
+| **Memory Protection** | ePMP for basic isolation | PMP-based protection |
+| **Debug Interface** | Simplified (no trace) | Standard debug interface |
 | **Clock Domains** | Single (sys) | Single (sys) |
+| **FPGA Target** | Artix-7 | Xilinx VCU118 (Virtex UltraScale+) |
 
 
 #### Peripheral Mapping EM-Altair
@@ -17,66 +21,79 @@
 | Peripheral | Base Address | Size | Access Type |
 |------------|--------------|------|-------------|
 | SRAM | 0x00100000 | 32 KiB | Instruction + Data |
-| Debug | 0x1a110000 | 64 KiB | Debug only |
-| GPIO | 0x80000000 | 4 KiB | Data only |
-| UART | 0x80001000 | 4 KiB | Data only |
-| Timer | 0x80002000 | 4 KiB | Data only |
-| PWM | 0x80003000 | 4 KiB | Data only |
-| SPI | 0x80004000 | 1 KiB | Data only |
+| Debug | 0x1a110000 | 64 KiB | Debug only (simplified) |
+| Timer | 0x80000000 | 4 KiB | Data only |
+| GPIO | 0x80001000 | 4 KiB | Data only |
+| UART | 0x80002000 | 4 KiB | Data only |
 
 #### Peripheral Mapping RT-Europa
 
 | Peripheral | Base Address | Size | Access Type |
 |------------|--------------|------|-------------|
-| SRAM | 0x00100000 | 64 KiB | I+D |
-| L2 SRAM | 0x40000000 | 256 KiB | I+D |
-| GPIO | 0x80000000 | 4 KiB | Data |
-| Timer | 0x80040000 | 64 KiB | Data |
-| UART0-2 | 0x80100000 | 4 KiB each | Data |
-| Watchdog | 0x80200000 | 4 KiB each | Data |
-| DMA | 0x80400000 | 256 KiB each| Data |
-| PLIC | 0x88000000 | 64 KiB | Data |
-| Debug | 0xb0000000 | 64 KiB | I+D |
+| TCM SRAM | 0x00100000 | 64 KiB | Tightly-coupled I+D |
+| Shared SRAM | 0x40000000 | 256 KiB | AXI fabric I+D |
+| System Timer | 0x80000000 | 4 KiB | Data |
+| Watchdog | 0x80001000 | 4 KiB | Data |
+| DMA Controller | 0x80002000 | 8 KiB | Data (2-channel min) |
+| UART | 0x80003000 | 4 KiB | Data (console) |
+| AIA IRQ Controller | 0x88000000 | 64 KiB | Data |
+| CLINT | 0x02000000 | 64 KiB | Data |
+| Debug | 0xb0000000 | 64 KiB | I+D (standard interface) |
 
 
 ### Interrupt Interface Comparison
 
 ### EM Altair Interrupts
 ```systemverilog
-// Simple direct-mapped interrupts
-.irq_software_i(1'b0),      // Not used
-.irq_timer_i   (1'b0),      // Not used
-.irq_external_i (1'b0),  // Not used
-.irq_fast_i     (15'b0),        // Not used
-.irq_nm_i      (1'b0)        // No NMI
-```
+// Simple vectored interrupt controller (32 sources)
+.irq_software_i(1'b0),           // Not used
+.irq_timer_i   (timer_irq),      // Timer interrupt
+.irq_external_i(ext_irq_vec),    // Vectored interrupts (32 sources)
+.irq_fast_i    (15'b0),          // Not used
+.irq_nm_i      (1'b0)            // No NMI
 
-**Interrupt Architecture**:
-- Direct connection to CPU
-- Vectored interrupt
-- No interrupt controller
-
-### RT Europa Interrupts
-```systemverilog
-// PLIC-based interrupt system
-.irq_software_i (1'b0),
-.irq_timer_i    (sw_irq),     // Direct timer
-.irq_external_i (external_irq),  // From PLIC
-.irq_fast_i     (15'b0),        // Not used
-.irq_nm_i       (1'b0)
-
-// PLIC handles 32 interrupt sources
-rv_plic u_plic (
-    .intr_src_i(intr_vector),    // 32-bit vector
-    .irq_o     (external_irq),   // To CPU
-    .irq_id_o  (irq_id)          // Source ID
+// Simple interrupt controller
+simple_irq_ctrl u_irq_ctrl (
+    .irq_sources_i(irq_vector[31:0]), // 32 interrupt sources
+    .irq_enable_i (irq_enable[31:0]), // Interrupt enables
+    .irq_priority_i(irq_priority),    // Single-level priority
+    .irq_o        (ext_irq_vec)       // To CPU
 )
 ```
 
-**Interrupt Sources (via PLIC)**:
-- UART × 2 (9 interrupts each)
-- DMA (1 interrupt)
-- GPIO (1 interrupt)
+**Interrupt Architecture**:
+- Simple vectored interrupt controller
+- 32 interrupt sources
+- Single-level priority
+- No advanced interrupt features
+
+### RT Europa Interrupts
+```systemverilog
+// AIA-style IRQ Controller + CLINT
+.irq_software_i (clint_sw_irq),     // CLINT software interrupt
+.irq_timer_i    (clint_timer_irq),  // CLINT timer interrupt
+.irq_external_i (aia_external_irq), // AIA external interrupts
+.irq_fast_i     (15'b0),            // Not used
+.irq_nm_i       (1'b0)              // No NMI
+
+// AIA-style IRQ Controller for external interrupts
+aia_irq_ctrl u_aia (
+    .intr_src_i(intr_vector),        // External interrupt sources
+    .irq_o     (aia_external_irq),   // To CPU
+    .irq_id_o  (irq_id)              // Source ID
+)
+
+// CLINT for timer/software interrupts
+rv_clint u_clint (
+    .timer_irq_o(clint_timer_irq),   // Timer interrupt
+    .sw_irq_o   (clint_sw_irq)       // Software interrupt
+)
+```
+
+**Interrupt Sources**:
+- External interrupts via AIA controller
+- Timer/software interrupts via CLINT
+- Support for privilege-aware interrupt handling
 
 ## Unified SoC Parameterization Design
 
@@ -94,42 +111,51 @@ package soc_config_pkg;
 
   // Configuration enumeration
   typedef enum {
-    CONFIG_DEMO_BASIC,    // EM-Altair equivalent
-    CONFIG_DEMO_ENHANCED // RT-Europa equivalent
+    CONFIG_EM_ALTAIR,    // EM-Altair: Embedded profile
+    CONFIG_RT_EUROPA     // RT-Europa: Real-time profile
   } soc_config_e;
 
   // Main configuration structure
   typedef struct packed {
-  // Core Configuration
-    bit          EnableUMode;
-  
+    // Core Configuration
+    bit          EnableUMode;        // U-mode support
+    bit          EnableAExtension;   // Atomic extension
+    
     // Bus Configuration
-    bit          UseAXI4Lite;
-    bit          UseAXI4;
+    bit          UseAHBLite;         // AHB-Lite bus
+    bit          UseAXI4Lite;        // AXI4-Lite bus
+    bit          UseAXI4Full;        // Full AXI4 bus
     
     // Memory Configuration
-    bit          EnableSRAM;
-    bit          Enableflash;
-    int unsigned SRAMSizeKB;
-    int unsigned flashSizeMB;
+    int unsigned SRAMSizeKB;         // Main SRAM size
+    int unsigned SharedSRAMSizeKB;   // Shared SRAM (L2)
+    bit          EnableTCM;          // Tightly-coupled memory
+    
+    // Memory Protection
+    bit          EnablePMP;          // PMP for RT-Europa
+    bit          EnableEPMP;         // ePMP for EM-Altair
     
     // Interrupt Configuration
-    bit          EnableCLINT;
-    int unsigned NumIRQSources;
+    bit          UseSimpleIRQ;       // Simple vectored controller
+    bit          EnableAIA;          // AIA-style IRQ controller
+    bit          EnableCLINT;        // CLINT for timer/SW interrupts
+    int unsigned NumIRQSources;      // Number of interrupt sources
     
     // Peripheral Configuration
     int unsigned NumUART;
     int unsigned NumGPIO;
     bit          EnableTimer;
+    bit          EnableWatchdog;
+    bit          EnableDMA;
+    int unsigned DMAChannels;
     
     // Debug Configuration
     bit          EnableDebug;
-    int unsigned DbgHwBreakNum;
+    bit          EnableTrace;        // Trace support
     
-    // Clock Configuration
-    bit          MultiClockDomain;
-    int unsigned SysClkFreqHz;
-    int unsigned HRClkFreqHz;
+    // FPGA Target
+    bit          TargetArtix7;
+    bit          TargetVCU118;
   } soc_config_t;
 
   // Predefined configurations
@@ -137,40 +163,88 @@ package soc_config_pkg;
     soc_config_t config;
     
     case (cfg)
-      CONFIG_DEMO_BASIC: begin
-        config.EnableUMode    = 0;
-        config.UseTileLink       = 0;
-        config.Enableflash    = 0;
-        config.SRAMSizeKB        = 128;
-        config.flashSizeMB    = 0;
-        config.EnablePLIC        = 0;
-        config.NumIRQSources     = 2;
-        config.NumUART           = 1;
-        config.NumGPIO           = 1;
-        config.EnableTimer       = 1;
-        config.EnableDebug       = 1;
-        config.DbgHwBreakNum     = 2;
-        config.MultiClockDomain  = 0;
-        config.SysClkFreqHz      = 50_000_000;
-        config.HRClkFreqHz       = 0;
+      CONFIG_EM_ALTAIR: begin
+        // RV32IM, M-mode only
+        config.EnableUMode         = 0;
+        config.EnableAExtension    = 0;
+        
+        // AHB-Lite or AXI4-Lite bus
+        config.UseAHBLite          = 1;  // Primary option
+        config.UseAXI4Lite         = 0;  // Alternative
+        config.UseAXI4Full         = 0;
+        
+        // 32KB unified SRAM
+        config.SRAMSizeKB          = 32;
+        config.SharedSRAMSizeKB    = 0;
+        config.EnableTCM           = 0;
+        
+        // ePMP for basic isolation
+        config.EnablePMP           = 0;
+        config.EnableEPMP          = 1;
+        
+        // Simple vectored interrupts
+        config.UseSimpleIRQ        = 1;
+        config.EnableAIA           = 0;
+        config.EnableCLINT         = 0;
+        config.NumIRQSources       = 32;
+        
+        // Basic peripherals
+        config.NumUART             = 1;
+        config.NumGPIO             = 1;
+        config.EnableTimer         = 1;
+        config.EnableWatchdog      = 0;
+        config.EnableDMA           = 0;
+        config.DMAChannels         = 0;
+        
+        // Simplified debug
+        config.EnableDebug         = 1;
+        config.EnableTrace         = 0;
+        
+        // Target Artix-7
+        config.TargetArtix7        = 1;
+        config.TargetVCU118        = 0;
       end
       
-      CONFIG_DEMO_ENHANCED: begin
-        config.EnableUMode    = 1;
-        config.UseTileLink       = 1;
-        config.Enableflash    = 1;
-        config.SRAMSizeKB        = 128;
-        config.flashSizeMB    = 1;
-        config.EnablePLIC        = 1;
-        config.NumIRQSources     = 32;
-        config.NumUART           = 3;
-        config.NumGPIO           = 2;
-        config.EnableTimer       = 1;
-        config.EnableDebug       = 1;
-        config.DbgHwBreakNum     = 2;
-        config.MultiClockDomain  = 1;
-        config.SysClkFreqHz      = 30_000_000;
-        config.HRClkFreqHz       = 100_000_000;
+      CONFIG_RT_EUROPA: begin
+        // RV32IMA, M-mode + U-mode
+        config.EnableUMode         = 1;
+        config.EnableAExtension    = 1;
+        
+        // Full AXI4 interconnect
+        config.UseAHBLite          = 0;
+        config.UseAXI4Lite         = 0;
+        config.UseAXI4Full         = 1;
+        
+        // 64KB TCM + 256KB shared SRAM
+        config.SRAMSizeKB          = 64;
+        config.SharedSRAMSizeKB    = 256;
+        config.EnableTCM           = 1;
+        
+        // PMP-based protection
+        config.EnablePMP           = 1;
+        config.EnableEPMP          = 0;
+        
+        // AIA + CLINT interrupts
+        config.UseSimpleIRQ        = 0;
+        config.EnableAIA           = 1;
+        config.EnableCLINT         = 1;
+        config.NumIRQSources       = 32;
+        
+        // Full peripheral set
+        config.NumUART             = 1;  // Console UART
+        config.NumGPIO             = 0;  
+        config.EnableTimer         = 1;  // System timer
+        config.EnableWatchdog      = 1;
+        config.EnableDMA           = 1;
+        config.DMAChannels         = 2;  // 2-channel minimum
+        
+        // Standard debug interface
+        config.EnableDebug         = 1;
+        config.EnableTrace         = 1;
+        
+        // Target VCU118
+        config.TargetArtix7        = 0;
+        config.TargetVCU118        = 1;
       end
       
       // Additional configurations...
@@ -186,7 +260,7 @@ endpackage
 
 ```
 module unified_soc_system #(
-  parameter soc_config_pkg::soc_config_e Config = soc_config_pkg::CONFIG_DEMO_BASIC
+  parameter soc_config_pkg::soc_config_e Config = soc_config_pkg::CONFIG_EM_ALTAIR
 ) (
   // Clock and reset - always present
   input  logic clk_sys_i,
@@ -264,8 +338,18 @@ module unified_soc_system #(
       
     end else begin : gen_axi4_lite_bus
       
-      // AXI Lite bus implementation
-      gen_axi4_lite_bus #(
+      // AHB-Lite or AXI4-Lite bus implementation
+      generate
+        if (cfg.UseAHBLite) begin : gen_ahb_lite
+          ahb_lite_bus #(
+            .NrDevices(NumDevices),
+            .DataWidth(32),
+            .AddressWidth(32)
+          ) u_bus (
+            // AHB-Lite connections
+          );
+        end else begin : gen_axi_lite
+          gen_axi4_lite_bus #(
         .NrDevices(NumDevices),
         .NrHosts(NumHosts),
         .DataWidth(32),
@@ -280,6 +364,8 @@ module unified_soc_system #(
         .device_err_i(device_err),
         .cfg_device_addr_base
       );
+        end
+      endgenerate
       
     end
   endgenerate
@@ -290,10 +376,10 @@ module unified_soc_system #(
 
   ```
 
-  // SRAM - always present
+  // Main SRAM (TCM for RT-Europa, unified for EM-Altair)
   configurable_sram #(
     .SizeKB(cfg.SRAMSizeKB),
-    .UseAXIBUS(cfg.UseAXIBus),
+    .IsTCM(cfg.EnableTCM),
     .DataWidth(BusDataWidth)
   ) u_sram (
     .clk_i(clk_sys_i),
@@ -303,17 +389,17 @@ module unified_soc_system #(
     .a_rdata_o(sram_a_rdata)
   );
   
-  // flash - conditional
+  // Shared SRAM - RT-Europa only
   generate
-    if (cfg.Enableflash) begin : gen_flash
+    if (cfg.SharedSRAMSizeKB > 0) begin : gen_shared_sram
       
-      flash #(
-        .flashClkFreq(cfg.HRClkFreqHz),
-        .flashSize(cfg.flashSizeMB * 1024 * 1024),
-      ) u_flash (
+      shared_sram #(
+        .SizeKB(cfg.SharedSRAMSizeKB),
+        .UseAXI4(cfg.UseAXI4Full)
+      ) u_shared_sram (
         .clk_i(clk_sys_i),
-        .rst_i(rst_i),
-        // Interface connections
+        .rst_ni(rst_sys_ni),
+        // AXI4 fabric connections
       );
       
     end
@@ -328,28 +414,44 @@ module unified_soc_system #(
 ```
   
   generate
-    if (cfg.EnablePLIC) begin : gen_plic
+    if (cfg.UseSimpleIRQ) begin : gen_simple_irq
+      
+      // EM-Altair: Simple vectored interrupt controller
+      simple_irq_ctrl #(
+        .NumSources(cfg.NumIRQSources)
+      ) u_simple_irq (
+        .clk_i(clk_sys_i),
+        .rst_ni(rst_sys_ni),
+        .irq_sources_i(irq_vector[cfg.NumIRQSources-1:0]),
+        .irq_enable_i(irq_enable[cfg.NumIRQSources-1:0]),
+        .irq_priority_i(irq_priority),  // Single-level
+        .irq_o(external_irq)
+      );
+      
+    end else if (cfg.EnableAIA) begin : gen_aia
       
       logic [31:0] intr_vector;
       
-      // Dynamic interrupt assignment based on enabled peripherals
-      assign intr_vector = build_interrupt_vector(cfg);
-      
-      rv_plic #(
-        .NumSrc(cfg.NumIRQSources)
-      ) u_plic (
+      // RT-Europa: AIA-style IRQ Controller
+      aia_irq_ctrl #(
+        .NumSources(cfg.NumIRQSources)
+      ) u_aia (
         .clk_i(clk_sys_i),
         .rst_ni(rst_sys_ni),
         .intr_src_i(intr_vector[cfg.NumIRQSources-1:0]),
         .irq_o(external_irq),
-        .irq_id_o(irq_id),
-        .msip_o(msip)
+        .irq_id_o(irq_id)
       );
       
-    end else begin : gen_direct_irq
-      
-      // Simple direct interrupt mapping
-      assign external_irq = 1'b0;
+      // CLINT for timer/software interrupts
+      if (cfg.EnableCLINT) begin : gen_clint
+        rv_clint u_clint (
+          .clk_i(clk_sys_i),
+          .rst_ni(rst_sys_ni),
+          .timer_irq_o(timer_irq),
+          .sw_irq_o(sw_irq)
+        );
+      end
       
     end
   endgenerate
@@ -377,19 +479,47 @@ module unified_soc_system #(
     end
   endgenerate
     
-  // Timer - conditional
+  // Timer - always present for both
   generate
     if (cfg.EnableTimer) begin : gen_timer
       
-      rv_timer u_timer (
+      system_timer u_timer (
         .clk_i(clk_sys_i),
         .rst_ni(rst_sys_ni),
-        .timer_intr_o(timer_irq)
+        .timer_irq_o(timer_irq)
         // Bus interface
       );
       
-    end else begin
-      assign timer_irq = 1'b0;
+    end
+  endgenerate
+  
+  // Watchdog - RT-Europa only
+  generate
+    if (cfg.EnableWatchdog) begin : gen_watchdog
+      
+      watchdog_timer u_watchdog (
+        .clk_i(clk_sys_i),
+        .rst_ni(rst_sys_ni),
+        .wdog_irq_o(wdog_irq)
+        // Bus interface
+      );
+      
+    end
+  endgenerate
+  
+  // DMA Controller - RT-Europa only
+  generate
+    if (cfg.EnableDMA) begin : gen_dma
+      
+      dma_controller #(
+        .NumChannels(cfg.DMAChannels)
+      ) u_dma (
+        .clk_i(clk_sys_i),
+        .rst_ni(rst_sys_ni),
+        .dma_irq_o(dma_irq)
+        // Bus interface
+      );
+      
     end
   endgenerate
   
@@ -412,13 +542,13 @@ package memory_map_pkg;
     logic [31:0] current_periph_base = 32'h80000000;
     
     // Fixed memory regions
-    base_addrs[idx] = 32'h00100000; // SRAM
+    base_addrs[idx] = 32'h00100000; // Main SRAM (TCM for RT-Europa)
     addr_masks[idx] = ~((cfg.SRAMSizeKB * 1024) - 1);
     idx++;
     
-    if (cfg.Enableflash) begin
-      base_addrs[idx] = 32'h40000000; // flash
-      addr_masks[idx] = ~((cfg.flashSizeMB * 1024 * 1024) - 1);
+    if (cfg.SharedSRAMSizeKB > 0) begin
+      base_addrs[idx] = 32'h40000000; // Shared SRAM (RT-Europa only)
+      addr_masks[idx] = ~((cfg.SharedSRAMSizeKB * 1024) - 1);
       idx++;
     end
     
@@ -440,12 +570,25 @@ endpackage
 
 ## Usage
 
-### Instantiation
+### Instantiation Examples
+
+#### EM-Altair (Embedded Profile)
 ```systemverilog
 unified_soc_system #(
-  .Config(soc_config_pkg::CONFIG_DEMO_ENHANCED)
-) u_soc (
-  .clk_sys_i(clk_100mhz),
+  .Config(soc_config_pkg::CONFIG_EM_ALTAIR)
+) u_em_altair (
+  .clk_sys_i(clk_50mhz),
+  .rst_sys_ni(rst_n),
+  // ... connections
+);
+```
+
+#### RT-Europa (Real-Time Profile)
+```systemverilog
+unified_soc_system #(
+  .Config(soc_config_pkg::CONFIG_RT_EUROPA)
+) u_rt_europa (
+  .clk_sys_i(clk_50mhz),  // Minimum 50MHz
   .rst_sys_ni(rst_n),
   // ... connections
 );
@@ -464,10 +607,10 @@ Below details are provided for FPGA synthesis and timing closure methodologies f
 
 ### FPGA Targets
 
-| Board | FPGA | Constraint Files |
-|-------|------|------------------|
-| Arty | XC7A50T | pins_arty.xdc, synth_timing.xdc |
-| Ultrascale | VCU118 | pins_ultra_xl.xdc, synth_timing_xl.xdc |
+| SoC | Board | FPGA | Target Frequency | Constraint Files |
+|-----|-------|------|-----------------|------------------|
+| EM-Altair | Artix-7 | XC7A35T/50T | 50MHz | pins_artix7.xdc, timing_em_altair.xdc |
+| RT-Europa | VCU118 | Virtex UltraScale+ | 50MHz minimum | pins_vcu118.xdc, timing_rt_europa.xdc |
 
 
 
@@ -502,17 +645,17 @@ set_false_path -from [get_clocks clk_usb] -to [get_clocks clk_sys]
 ```makefile
 # Build targets for different configurations
 
-## EM-Altair target
-demo-basic:
+## EM-Altair target (Artix-7)
+em-altair:
 	fusesoc run --target=synth \
-	  --flag=CONFIG_SELECT=CONFIG_DEMO_BASIC \
-	  unified_soc --target=artya7
+	  --flag=CONFIG_SELECT=CONFIG_EM_ALTAIR \
+	  unified_soc --target=artix7
 
-## RT-Europa target
-demo-enhanced:
+## RT-Europa target (VCU118)
+rt-europa:
 	fusesoc run --target=synth \
-	  --flag=CONFIG_SELECT=CONFIG_DEMO_ENHANCED \
-	  unified_soc --target=ultrascale
+	  --flag=CONFIG_SELECT=CONFIG_RT_EUROPA \
+	  unified_soc --target=vcu118
 
 
 # Direct Vivado usage
@@ -532,9 +675,9 @@ description: "Unified configurable RISC-V SoC"
 parameters:
   CONFIG_SELECT:
     datatype: str
-    default: CONFIG_DEMO_BASIC
+    default: CONFIG_EM_ALTAIR
     paramtype: vlogdefine
-    description: "Configuration selection"
+    description: "Configuration selection: CONFIG_EM_ALTAIR or CONFIG_RT_EUROPA"
 
 filesets:
   files_rtl_common:
@@ -553,12 +696,19 @@ targets:
     parameters:
       - CONFIG_SELECT
 
-  synth:
+  synth_artix7:
     <<: *default_target
     default_tool: vivado
     tools:
       vivado:
-        part: xc7a50t-csg324-1
+        part: xc7a35t-csg324-1  # Artix-7 for EM-Altair
+
+  synth_vcu118:
+    <<: *default_target
+    default_tool: vivado
+    tools:
+      vivado:
+        part: xcvu9p-flga2104-2L-e  # VCU118 for RT-Europa
 ```
 
 ## Software Bring-Up
