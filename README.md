@@ -15,6 +15,9 @@
 | **Clock Domains** | Single (sys) | Single (sys) |
 | **FPGA Target** | Artix-7 | Xilinx VCU118 (Virtex UltraScale+) |
 
+-----
+-----
+
 
 #### Peripheral Mapping EM-Altair
 
@@ -28,6 +31,9 @@
 | Timer | 0x80000000 | 4 KiB | Data only |
 | GPIO | 0x80001000 | 4 KiB | Data only |
 | UART | 0x80002000 | 4 KiB | Data only |
+
+-----
+
 
 #### Peripheral Mapping RT-Europa
 
@@ -47,12 +53,15 @@
 | CLINT | 0x02000000 | 64 KiB | Data |
 | Debug | 0xb0000000 | 64 KiB | I+D (standard interface) |
 
+-----
+-----
+
 
 ### Interrupt Interface Comparison
 
-### EM Altair Interrupts
+#### EM Altair Interrupts
 ```systemverilog
-// Simple vectored interrupt controller (32 sources)
+// Input to CPU
 .irq_software_i(1'b0),           // Not used
 .irq_timer_i   (timer_irq),      // Timer interrupt
 .irq_external_i(ext_irq_vec),    // Vectored interrupts (32 sources)
@@ -74,9 +83,9 @@ simple_irq_ctrl u_irq_ctrl (
 - Single-level priority
 - No advanced interrupt features
 
-### RT Europa Interrupts
+#### RT Europa Interrupts
 ```systemverilog
-// AIA-style IRQ Controller + CLINT
+// Input to CPU
 .irq_software_i (clint_sw_irq),     // CLINT software interrupt
 .irq_timer_i    (clint_timer_irq),  // CLINT timer interrupt
 .irq_external_i (aia_external_irq), // AIA external interrupts
@@ -102,16 +111,24 @@ rv_clint u_clint (
 - Timer/software interrupts via CLINT
 - Support for privilege-aware interrupt handling
 
+-----
+-----
+
+
 ## Unified SoC Parameterization Design
 
 
 Below a parameterized design approach that enables EM-Altair to reuse RT-Europa RTL base through configuration parameters, creating a unified, scalable SoC architecture.
-ples
 
-- **Same RTL Base**: One configurable design supporting both simple and complex configurations
-- **Configuration based Enhancement**: Features can be enabled/disabled via parameters
+- Define a single parameterized design which selects a configuration profile at compile/elaboration time. 
+- The soc_config_e enum picks the profile
+- The soc_config_t struct holds all the knobs
+- The get_config() returns the right set of values. 
+- The top-level module takes the enum as a parameter and derives everything else from it.
+
 
 ### Top-Level Configuration Package
+
 
 ```systemverilog
 package soc_config_pkg;
@@ -267,7 +284,8 @@ endpackage
 
 ```
 module unified_soc_system #(
-  parameter soc_config_pkg::soc_config_e Config = soc_config_pkg::CONFIG_EM_ALTAIR
+  parameter soc_config_pkg::soc_config_e Config = soc_config_pkg::CONFIG_EM_ALTAIR,  // Select configuration
+  localparam soc_config_pkg::soc_config_t cfg   = soc_config_pkg::get_config(Config) // Import configuration
 ) (
   // Clock and reset - always present
   input  logic clk_sys_i,
@@ -285,10 +303,16 @@ module unified_soc_system #(
   // ... other I/O based on configuration
 );
 
-  // Import configuration
-  localparam soc_config_pkg::soc_config_t cfg = soc_config_pkg::get_config(Config);
-
 ```
+
+-----
+-----
+
+Using Generate blocks feature of System Verilog
+- generate if selects between alternative hardware structures
+- generate for replicates hardware
+- both resolve at elaboration time.
+
 
 #### CPU Core
   ```
@@ -575,6 +599,9 @@ package memory_map_pkg;
 endpackage
 ```
 
+-----
+
+
 ## Usage
 
 ### Instantiation Examples
@@ -601,6 +628,8 @@ unified_soc_system #(
 );
 ```
 
+-----
+-----
 
 # FPGA Generation Flow 
 
@@ -718,6 +747,11 @@ targets:
         part: xcvu9p-flga2104-2L-e  # VCU118 for RT-Europa
 ```
 
+
+-----
+-----
+
+
 ## Software Bring-Up
 
 Below details are provided for software bring-up on both the  EM-Altair and RT-Europa  RISC-V SoCs, covering boot sequences, register access patterns, and interrupt handling mechanisms.
@@ -731,8 +765,6 @@ Below details are provided for software bring-up on both the  EM-Altair and RT-E
 - Enable global interrupts
 - Main application loop
 
-
-
 ### Boot Sequence Architecture
 
 #### Common Boot Flow
@@ -741,38 +773,43 @@ Both systems follow a similar RISC-V boot sequence:
 
 ```
 Power-On Reset → Vector Table → Reset Handler → C Runtime Init → main()
+
 ```
 
-#### Common Memory Layout 
+-----
+
+#### Memory Layout
+```
+EM-Altair (flat):              RT-Europa (split):
+┌──────────────┐ 0x00108000    ┌──────────────┐ 0x00110000
+│    stack     │               │    stack     │
+├──────────────┤ 0x00106000    ├──────────────┤ 0x0010E000
+│  heap/bss    │               │  bss/data    │
+│  data/code   │               │  code        │
+└──────────────┘ 0x00100000    └──────────────┘ 0x00100000  (TCM)
+
+                               ┌──────────────┐ 0x40040000
+                               │    heap      │
+                               │  dma_buffers │
+                               └──────────────┘ 0x40000000  (shared SRAM)
+
+```
+
 ```ld
-MEMORY {
-    ram   : ORIGIN = 0x00100000, LENGTH = 0x1E000  /* 120 KiB */
-    stack : ORIGIN = 0x0011E000, LENGTH = 0x02000  /*   8 KiB */
+MEMORY
+{
+    ram (rwx) : ORIGIN = 0x00100000, LENGTH = RAM_SIZE_KB * 1024
+#ifdef CONFIG_RT_EUROPA
+    sram (rw) : ORIGIN = 0x40000000, LENGTH = 256K
+#endif
 }
 ```
+-----
 
 ### Boot Code Implementation
 
-####  Reset Vector 
 
-Both systems use identical vector table setup at boot address `0x00100000 + 0x80`:
-
-```assembly
-.section .vectors, "ax"
-.option norvc;
-
-// Exception/Interrupt handlers (0x00 - 0x7C)
-.org 0x00
-.rept 32
-jal x0, default_exc_handler
-.endr
-
-// Reset vector (0x80)
-.org 0x80
-jal x0, reset_handler
-```
-
-### 2.2 Reset Handler (crt0.S)
+#### Reset Handler (crt0.S)
 
 The reset handler performs critical initialization:
 
@@ -806,127 +843,112 @@ sleep_loop:
     wfi
     j sleep_loop
 ```
+-----
 
 
 ### Interrupt Handling
 
-#### Direct Interrupt Model for EM-Altair
+A common trap_entry.S can be shared by both EM-Altair and RT-Europa.   
 
-**Vector Installation**:
-```c
-// Install exception handler by patching vector table
-int install_exception_handler(uint32_t vector_num, void (*handler_fn)(void)) {
-    if (vector_num >= 32) return 1;
+
+```
+/*  trap_entry.S — Trap Entry / Exit with Context Save & Restore  */
+
+    .section .text
+    .globl trap_entry
+    .align 4                        /* mtvec requires 4-byte alignment */
+
+trap_entry:
+    /* ---- Save context ---- */
+    addi sp, sp, -80
+    ...
+
+    /* Save CSRs needed for nested traps / return */
+    csrr t0, mepc
+    ...
     
-    // Calculate jump instruction to handler
-    uint32_t* vector_addr = (uint32_t*)(0x00100000 + vector_num * 4);
-    uint32_t handler_addr = (uint32_t)handler_fn;
+    /* ---- Call C trap handler ---- */
+    jal  ra,  trap_handler_c
+    ...
+
+    /* ---- Restore CSRs ---- */
+    csrw mepc, t0
+    ...
     
-    // Create JAL x0, handler instruction
-    int32_t offset = handler_addr - (uint32_t)vector_addr;
-    if (abs(offset) > 0x100000) return 2;  // Out of range
-    
-    uint32_t jal_insn = 0x0000006f | ((offset & 0x1FFFFE) << 11);
-    *vector_addr = jal_insn;
-    
-    return 0;
-}
+    /* ---- Restore registers ---- */
+    addi sp, sp, 80
+    ...
+
+    mret
 ```
 
-**Interrupt Enable/Disable**:
-```c
-// Enable specific interrupts via MIE register
-void enable_interrupts(uint32_t enable_mask) {
-    uint32_t mie;
-    asm volatile("csrr %0, mie" : "=r"(mie));
-    mie |= enable_mask;
-    asm volatile("csrw mie, %0" : : "r"(mie));
-}
+The C-level dispatcher handles  profile-specific differences.
 
-// Global interrupt enable (MIE bit in MSTATUS)
-void set_global_interrupt_enable(uint32_t enable) {
-    if (enable) {
-        asm volatile("csrsi mstatus, 0x8");  // Set MIE bit
-    } else {
-        asm volatile("csrci mstatus, 0x8");  // Clear MIE bit
-    }
-}
 ```
+/* trap.c with Main C trap entry point (called from trap_entry.S)    */
 
+void trap_handler_c(uint32_t mcause, uint32_t mepc, uint32_t mtval) {
+    uint32_t is_interrupt = mcause & 0x80000000U;
+    uint32_t cause_code   = mcause & 0x7FFFFFFFU;
 
-### PLIC-Based Interrupt Model for RT-Europa
-
-
-**PLIC Initialization**:
-```c
-// PLIC register offsets
-#define PLIC_PRIO_BASE    (PLIC_BASE + 0x0000)  // Priority registers
-#define PLIC_PENDING_BASE (PLIC_BASE + 0x1000)  // Pending bits
-#define PLIC_ENABLE_BASE  (PLIC_BASE + 0x2000)  // Enable bits
-#define PLIC_THRESH_BASE  (PLIC_BASE + 0x200000) // Threshold
-#define PLIC_CLAIM_BASE   (PLIC_BASE + 0x200004) // Claim/Complete
-
-void plic_init(void) {
-    // Set interrupt priorities (0-3)
-    volatile uint32_t* prio = (uint32_t*)PLIC_PRIO_BASE;
-    prio[UART0_IRQ_ID] = 2;  // UART0 priority 2
-    prio[TIMER_IRQ_ID] = 3;  // Timer highest priority
-    
-    // Enable interrupts for hart 0
-    volatile uint32_t* enable = (uint32_t*)PLIC_ENABLE_BASE;
-    enable[0] |= (1 << UART0_IRQ_ID) | (1 << TIMER_IRQ_ID);
-    
-    // Set threshold to 0 (allow all priorities)
-    volatile uint32_t* threshold = (uint32_t*)PLIC_THRESH_BASE;
-    *threshold = 0;
-}
-```
-
-**PLIC Interrupt Handler**:
-```c
-void __trap_vector(void) {
-    uint32_t mcause = READ_CSR("mcause");
-    
-    // Check if it's an interrupt (MSB set)
-    if (mcause & 0x80000000) {
-        switch (mcause & 0x1f) {
-            case 3:  // Machine software interrupt
-                irq_software_handler();
+    if (is_interrupt) {
+        /* ---- Interrupt ---- */
+        switch (cause_code) {
+            case 3:     /* M-mode software interrupt */
+                software_irq_handler();
                 break;
-            case 7:  // Machine timer interrupt
-                irq_timer_handler();
+
+            case 7:     /* M-mode timer interrupt */
+                timer_irq_handler();
                 break;
-            case 11: // Machine external interrupt (PLIC)
-                handle_plic_interrupt();
+
+            case 11:    /* M-mode external interrupt */
+                external_irq_handler();
+                break;
+
+            default:
+                unhandled_trap(mcause, mepc, mtval);
                 break;
         }
     } else {
-        // Handle exceptions
-        exception_handler();
+        /* ---- Synchronous exception ---- */
+        switch (cause_code) {
+            ...
+            case 3:     /* Breakpoint (ebreak) */
+                breakpoint_handler(mepc);
+                break;
+
+            case 8:     /* Environment call from U-mode */
+                ecall_u_handler(mepc);
+                break;
+
+            case 11:    /* Environment call from M-mode */
+                ecall_m_handler(mepc);
+                break;
+
+            default:
+                unhandled_trap(mcause, mepc, mtval);
+                break;
+        }
     }
 }
 
-void handle_plic_interrupt(void) {
-    volatile uint32_t* claim = (uint32_t*)PLIC_CLAIM_BASE;
-    
-    // Claim interrupt (also gets source ID)
-    uint32_t irq_id = *claim;
-    
-    // Dispatch based on source
-    switch (irq_id) {
-        case UART0_IRQ_ID:
-            uart0_handler();
-            break;
-        case TIMER_IRQ_ID:
-            timer_handler();
-            break;
-        // ... other handlers
-    }
-    
-    // Complete interrupt (write ID back)
-    *claim = irq_id;
+void __attribute__((weak)) ecall_u_handler(uint32_t epc) {
+    (void)epc;
+    while (1) __asm__ volatile ("wfi");
 }
+
+void __attribute__((weak)) ecall_m_handler(uint32_t epc) {
+    (void)epc;
+    while (1) __asm__ volatile ("wfi");
+}
+...
+
 ```
+
+
+-----
+
 
 ### Peripheral Initialization
 
@@ -946,8 +968,10 @@ void uart_init(uint32_t baud_rate) {
     *uart_ctrl = 0x03;
 }
 ```
+-----
 
-### 5.2 Timer Initialization
+
+#### Timer Initialization
 
 **Common Timer Setup**:
 ```c
@@ -964,9 +988,10 @@ void timer_init(uint32_t period_us) {
 }
 ```
 
-### Boot Flow Differences
+-----
 
-#### EM-Altair Boot
+
+#### EM-Altair application
 
 ```c
 int main(void) {
@@ -984,13 +1009,17 @@ int main(void) {
 }
 ```
 
-### RT-Europa Boot
+-----
+
+
+#### RT-Europa application
 
 ```c
 int main(void) {
     
-    //  Initialize PLIC
-    plic_init();
+    //  Initialize CLINT + AIA
+    clint_init();
+    aia_init();
     
     // Initialize multiple peripherals
     uart_init(115200);
@@ -998,18 +1027,15 @@ int main(void) {
     watchdog_init();
     gpio_init();
     
-    // 4. Setup temporal safety (if CHERI)
-    if (cheri_enabled) {
-        init_revocation_tags();
-        setup_capability_bounds();
-    }
+    // Enable interrupts
+    enable_interrupts(1);
     
-    //  Enable interrupts via PLIC
-    set_global_interrupt_enable(1);
-    
+    // Main application
     while (1) {
         // Application code
     }
 }
 ```
 
+-----
+-----
